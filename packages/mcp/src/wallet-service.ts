@@ -166,7 +166,7 @@ export class WalletService {
           const merchant = req.methodDetails?.pubkey;
           const open = this.spendableOf(held);
           const locked = merchant ? this.lockedTo(held, merchant) : [];
-          presented = locked.length && pickExactSubset(locked, amount) ? locked : open;
+          presented = locked.length && pickExactSubset(locked, amount) ? locked : pickCovering(open, amount);
           return createCredential();
         },
       });
@@ -217,7 +217,7 @@ export class WalletService {
 
     let token = '';
     const lockKey = options.toNpub ? lockKeyFromNpub(options.toNpub) : null;
-    await withSpend(this.store, spendable, { kind: 'send', delta: -amount, ref: options.toNpub ?? 'unlocked' }, async (reserved) => {
+    await withSpend(this.store, pickCovering(spendable, amount), { kind: 'send', delta: -amount, ref: options.toNpub ?? 'unlocked' }, async (reserved) => {
       const inputs = this.signer.sign(reserved);
       const r = lockKey
         ? await this.wallet.sendLocked(inputs, amount, lockKey, {
@@ -280,7 +280,7 @@ export class WalletService {
     if (balanceOf(spendable) < amount + fee) throw new Error(`insufficient balance: need ${amount} + fee ${fee}, have ${balanceOf(spendable)}`);
 
     let quote!: Awaited<ReturnType<Wallet['meltProofs']>>;
-    await withSpend(this.store, spendable, { kind: 'melt', delta: -(amount + fee), ref: to }, async (reserved) => {
+    await withSpend(this.store, pickCovering(spendable, amount + fee), { kind: 'melt', delta: -(amount + fee), ref: to }, async (reserved) => {
       const inputs = this.signer.sign(reserved);
       // Split off exactly amount+fee, then melt that bundle; the rest is change.
       const { bundle, change } = await this.wallet.send(inputs, amount + fee);
@@ -302,6 +302,31 @@ export class WalletService {
  * picker inside payChallenge; used here only to DECIDE whether a merchant-
  * locked budget can pay a given price before presenting it.
  */
+/** The mint takes at most this many proofs in one swap or melt. */
+const MAX_INPUTS = 64;
+
+/**
+ * The proofs to hand the mint for a spend of `amount`: an exact subset when one
+ * exists, otherwise the largest proofs until the amount is covered (the mint
+ * returns the difference as change). A wallet holding many small proofs must
+ * not present them all: the mint refuses more than MAX_INPUTS inputs, and the
+ * proofs not needed stay untouched in the store. Callers check the balance first.
+ */
+export function pickCovering(proofs: Proof[], amount: number): Proof[] {
+  const exact = pickExactSubset(proofs, amount);
+  const picked: Proof[] = exact ?? [];
+  if (!exact) {
+    let sum = 0;
+    for (const p of [...proofs].sort((a, b) => b.amount - a.amount)) {
+      if (sum >= amount) break;
+      picked.push(p);
+      sum += p.amount;
+    }
+  }
+  if (picked.length > MAX_INPUTS) throw new Error(`this payment needs ${picked.length} proofs and the mint takes ${MAX_INPUTS} at once: pay it in smaller parts`);
+  return picked;
+}
+
 function pickExactSubset(proofs: Proof[], amount: number): Proof[] | null {
   const sorted = [...proofs].sort((a, b) => b.amount - a.amount);
   const picked: Proof[] = [];

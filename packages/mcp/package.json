@@ -8,7 +8,8 @@
   "types": "dist/index.d.ts",
   "bin": {
     "picocash-mcp": "dist/bin.js",
-    "picocash-owner": "dist/owner.js"
+    "picocash-owner": "dist/owner.js",
+    "picocash-wallet": "dist/cli.js"
   },
   "exports": {
     ".": {
